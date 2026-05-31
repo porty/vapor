@@ -3,27 +3,38 @@ import GDKit
 
 struct GameDetailView: View {
     @EnvironmentObject var model: AppModel
-    let game: DisplayGame
+    let id: String
+
+    /// Resolve the live game from the model on every render, so install / uninstall /
+    /// status changes are reflected while this view stays selected. A captured snapshot
+    /// would go stale — e.g. still offering "Install" after the download finished.
+    private var live: DisplayGame? { model.displayGames.first { $0.id == id } }
+    private var game: DisplayGame { live ?? DisplayGame(id: id, entry: nil, record: nil) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                header
-                if model.foreignWarning(for: game) { foreignBanner }
-                actionBar
-                if let summary = game.summary, !summary.isEmpty {
-                    Text(summary).font(.headline)
+        if live == nil {
+            ContentUnavailableViewCompat(title: "Unavailable", systemImage: "gamecontroller",
+                                         message: "This game is no longer in your library.")
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    header
+                    if model.foreignWarning(for: game) { foreignBanner }
+                    actionBar
+                    if let summary = game.summary, !summary.isEmpty {
+                        Text(summary).font(.headline)
+                    }
+                    if let details = game.details, !details.isEmpty {
+                        Text(details).foregroundStyle(.secondary)
+                    }
+                    metadata
+                    Spacer(minLength: 0)
                 }
-                if let details = game.details, !details.isEmpty {
-                    Text(details).foregroundStyle(.secondary)
-                }
-                metadata
-                Spacer(minLength: 0)
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .navigationTitle(game.title)
         }
-        .navigationTitle(game.title)
     }
 
     private var header: some View {

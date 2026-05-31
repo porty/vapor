@@ -10,8 +10,10 @@ struct ContentView: View {
             sidebar
                 .frame(minWidth: 240)
         } detail: {
-            if let id = selection, let game = model.displayGames.first(where: { $0.id == id }) {
-                GameDetailView(game: game)
+            if let id = selection {
+                // .id ties the detail's identity to the selection so the split view
+                // actually swaps content when a different row is picked.
+                GameDetailView(id: id).id(id)
             } else {
                 ContentUnavailableViewCompat(
                     title: model.displayGames.isEmpty ? "No games" : "Select a game",
