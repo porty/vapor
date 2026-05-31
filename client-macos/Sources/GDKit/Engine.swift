@@ -48,10 +48,11 @@ public struct Installer: Sendable {
         try store.ensureLayout()
         let part = store.partURL(for: entry.id)
 
-        try await download(from: api.artifactURL(id: entry.id), to: part,
-                           expectedSize: entry.artifact.sizeBytes, progress: progress)
+        // The download hashes bytes as they are written, so verification needs no
+        // second read-back pass over the completed file.
+        let got = try await download(from: api.artifactURL(id: entry.id), to: part,
+                                     expectedSize: entry.artifact.sizeBytes, progress: progress)
 
-        let got = try sha256Hex(ofFileAt: part)
         guard got.caseInsensitiveCompare(entry.artifact.sha256) == .orderedSame else {
             try? FileManager.default.removeItem(at: part)
             throw GDError.checksumMismatch(expected: entry.artifact.sha256, got: got)
@@ -90,8 +91,14 @@ public struct Installer: Sendable {
 
     // MARK: download (resumable via Range)
 
+    /// Streams the artifact to `part` and returns its SHA-256 hex digest, computed
+    /// incrementally as bytes are written so the caller needs no second read pass.
+    /// Resumable: if a partial `.part` exists we request `Range:` and seed the hasher
+    /// with the bytes already on disk before appending. Consumes `Data` chunks (via a
+    /// `URLSessionDataDelegate`) rather than `URLSession.bytes`' one-byte-at-a-time
+    /// iteration, which is the dominant cost on large artifacts.
     private func download(from url: URL, to part: URL, expectedSize: Int64,
-                          progress: @escaping (Double) -> Void) async throws {
+                          progress: @escaping (Double) -> Void) async throws -> String {
         let fm = FileManager.default
         var existing: Int64 = 0
         if let n = try? fm.attributesOfItem(atPath: part.path)[.size] as? Int64 { existing = n }
@@ -99,38 +106,45 @@ public struct Installer: Sendable {
         var req = URLRequest(url: url)
         if existing > 0 { req.setValue("bytes=\(existing)-", forHTTPHeaderField: "Range") }
 
-        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+        let streamer = DownloadStreamer()
+        let session = URLSession(configuration: .default, delegate: streamer, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        session.dataTask(with: req).resume()
+
+        let http = try await streamer.response()
+        guard (200...299).contains(http.statusCode) else {
             throw GDError.http("artifact download failed")
         }
+
+        var hasher = SHA256()
         let resuming = http.statusCode == 206 && existing > 0
-        if !resuming {
+        if resuming {
+            // Fold the already-downloaded prefix into the hash before appending more.
+            let rh = try FileHandle(forReadingFrom: part)
+            defer { try? rh.close() }
+            while let chunk = try rh.read(upToCount: 1 << 20), !chunk.isEmpty {
+                hasher.update(data: chunk)
+            }
+        } else {
             existing = 0
             fm.createFile(atPath: part.path, contents: nil)
         }
+
         let handle = try FileHandle(forWritingTo: part)
         if resuming { try handle.seekToEnd() }
         defer { try? handle.close() }
 
         let total = expectedSize > 0 ? expectedSize : existing + max(http.expectedContentLength, 0)
         var written = existing
-        var buffer = Data()
-        buffer.reserveCapacity(1 << 16)
 
-        for try await byte in bytes {
-            buffer.append(byte)
-            if buffer.count >= (1 << 16) {
-                try handle.write(contentsOf: buffer)
-                written += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
-                if total > 0 { progress(min(1.0, Double(written) / Double(total))) }
-            }
-        }
-        if !buffer.isEmpty {
-            try handle.write(contentsOf: buffer)
-            written += Int64(buffer.count)
+        for try await chunk in streamer.chunks {
+            hasher.update(data: chunk)
+            try handle.write(contentsOf: chunk)
+            written += Int64(chunk.count)
+            if total > 0 { progress(min(1.0, Double(written) / Double(total))) }
         }
         progress(1.0)
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: extract
@@ -185,5 +199,72 @@ public struct Installer: Sendable {
         let exe = installPath.appendingPathComponent(relExecutable)
         guard FileManager.default.fileExists(atPath: exe.path) else { return }
         _ = try? runProcess("/bin/chmod", ["+x", exe.path])
+    }
+}
+
+// MARK: - Chunked download bridge
+
+/// Bridges `URLSessionDataDelegate` callbacks to async values: `response()` resolves
+/// once headers arrive, and `chunks` yields the body as `Data` blocks in order.
+/// Using delegate callbacks (rather than `URLSession.bytes`) lets us consume the body
+/// in network-sized chunks instead of iterating one `UInt8` per `await`.
+private final class DownloadStreamer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    let chunks: AsyncThrowingStream<Data, Error>
+    private let chunkContinuation: AsyncThrowingStream<Data, Error>.Continuation
+
+    private let lock = NSLock()
+    private var pendingResponse: Result<HTTPURLResponse, Error>?
+    private var responseContinuation: CheckedContinuation<HTTPURLResponse, Error>?
+
+    override init() {
+        var cont: AsyncThrowingStream<Data, Error>.Continuation!
+        chunks = AsyncThrowingStream { cont = $0 }   // default policy: unbounded, no drops
+        chunkContinuation = cont
+        super.init()
+    }
+
+    /// The HTTP response headers, awaited before the body is read.
+    func response() async throws -> HTTPURLResponse {
+        try await withCheckedThrowingContinuation { cont in
+            lock.lock(); defer { lock.unlock() }
+            if let pending = pendingResponse {
+                cont.resume(with: pending)
+            } else {
+                responseContinuation = cont
+            }
+        }
+    }
+
+    private func resolveResponse(_ result: Result<HTTPURLResponse, Error>) {
+        lock.lock(); defer { lock.unlock() }
+        guard pendingResponse == nil else { return }
+        pendingResponse = result
+        responseContinuation?.resume(with: result)
+        responseContinuation = nil
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let http = response as? HTTPURLResponse {
+            resolveResponse(.success(http))
+        } else {
+            resolveResponse(.failure(GDError.http("non-HTTP response")))
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        chunkContinuation.yield(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            // Surface a pre-body failure to anyone still awaiting the response.
+            resolveResponse(.failure(error))
+            chunkContinuation.finish(throwing: error)
+        } else {
+            chunkContinuation.finish()
+        }
     }
 }

@@ -11,6 +11,8 @@ let package = Package(
         .executableTarget(name: "GameDistribution", dependencies: ["GDKit"]),
         // Headless smoke harness for the full install+launch loop.
         .executableTarget(name: "gdsmoke", dependencies: ["GDKit"]),
+        // Engine tests (download resume / inline-hash verification).
+        .testTarget(name: "GDKitTests", dependencies: ["GDKit"]),
     ],
     // The skeleton uses Swift 5 language mode to avoid strict-concurrency churn in the
     // SwiftUI layer; the engine is plain value types + async/await regardless.
