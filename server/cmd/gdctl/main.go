@@ -3,6 +3,7 @@
 //
 // Subcommands:
 //
+//	gdctl wizard    (interactive TUI: prompts + packages a game dir into an entry)
 //	gdctl new       --game-key K --title T --version V --os OS --arch ARCH [--id ID]
 //	gdctl add       <archive> --id ID [--move] [--kind package|archive]
 //	gdctl media     <image>   --id ID [--cover | --screenshot]
@@ -41,6 +42,8 @@ func main() {
 
 	var err error
 	switch cmd {
+	case "wizard":
+		err = cmdWizard(args)
 	case "new":
 		err = cmdNew(args)
 	case "add":
@@ -71,6 +74,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `gdctl - publish game.json entries
 
 usage:
+  gdctl wizard    (interactive: prompts, packages a game dir, writes + validates game.json)
   gdctl new       --game-key K --title T --version V --os OS --arch ARCH [--id ID]
   gdctl add       <archive> --id ID [--move] [--kind package|archive]
   gdctl media     <image>   --id ID [--cover|--screenshot]
