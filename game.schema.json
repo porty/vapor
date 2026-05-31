@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/schemas/game.schema.json",
+  "title": "game.json",
+  "description": "Per-entry manifest for a single OS-specific game build in the catalog.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "version", "os", "arch", "artifact", "install", "launch"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Unique, stable identifier. Convention: <gameKey>-<version>-<os>-<arch>.",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$",
+      "examples": ["supertux-0.6.3-linux-amd64"]
+    },
+    "gameKey": {
+      "type": "string",
+      "description": "Optional key grouping the OS/arch variants of the same game.",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$",
+      "examples": ["supertux"]
+    },
+    "title": { "type": "string", "minLength": 1 },
+    "version": {
+      "type": "string",
+      "description": "Free-form version string. Update detection is plain string comparison.",
+      "minLength": 1
+    },
+    "os": { "type": "string", "enum": ["windows", "macos", "linux"] },
+    "arch": {
+      "type": "string",
+      "description": "Go GOARCH naming.",
+      "enum": ["amd64", "arm64", "any"]
+    },
+    "summary": { "type": "string", "description": "Short one-line description." },
+    "description": { "type": "string", "description": "Longer plain-text/markdown description." },
+    "categories": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "coverImage": {
+      "type": "string",
+      "description": "Server-relative media path; fetch via GET /media/{path}.",
+      "examples": ["media/supertux/cover.png"]
+    },
+    "screenshots": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Server-relative media paths."
+    },
+    "publishedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 / ISO 8601 UTC."
+    },
+    "artifact": { "$ref": "#/$defs/artifact" },
+    "install": { "$ref": "#/$defs/install" },
+    "launch": { "$ref": "#/$defs/program" },
+    "setup": {
+      "$ref": "#/$defs/program",
+      "description": "Optional one-off post-install program (§7.2). Run once; re-runnable on demand."
+    }
+  },
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "file", "format", "sizeBytes", "sha256"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["package", "archive"],
+          "description": "'package' = first-class self-describing archive; 'archive' = raw zip/tar."
+        },
+        "file": {
+          "type": "string",
+          "description": "Artifact filename relative to the game's folder.",
+          "minLength": 1
+        },
+        "format": { "type": "string", "enum": ["zip", "tar.gz", "tar.zst"] },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Authoritative download size."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Lowercase hex SHA-256 of the artifact. Mandatory.",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "install": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["strategy"],
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "enum": ["extract"],
+          "description": "v1 supports 'extract' only."
+        },
+        "stripTopLevelDir": {
+          "type": "boolean",
+          "default": false,
+          "description": "Collapse a single wrapping directory in the archive."
+        },
+        "subdir": {
+          "type": "string",
+          "description": "Install subfolder name; default = id."
+        },
+        "saveData": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Case-insensitive globs, install-dir-relative. Metadata only in v1.",
+          "examples": [["saves/*", "*.SC2"]]
+        }
+      }
+    },
+    "program": {
+      "type": "object",
+      "description": "A launchable program (used by both launch and setup).",
+      "additionalProperties": false,
+      "required": ["executable"],
+      "properties": {
+        "executable": {
+          "type": "string",
+          "description": "Path relative to the install dir.",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "workingDir": {
+          "type": "string",
+          "description": "Relative to install dir; default = install dir.",
+          "default": "."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Extra environment variables."
+        },
+        "macAppBundle": {
+          "type": ["string", "null"],
+          "description": "macOS: if set, launch this .app bundle via `open -a` instead of exec.",
+          "default": null
+        }
+      }
+    }
+  }
+}

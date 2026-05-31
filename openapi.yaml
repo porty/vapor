@@ -1,0 +1,315 @@
+openapi: 3.1.0
+info:
+  title: Game Distribution Platform API
+  version: "1.0.0"
+  description: >
+    Read-only catalog + artifact API for the self-hosted game distribution server.
+    Read endpoints are public; admin endpoints require a bearer token.
+    See SPEC.md for the full design.
+
+servers:
+  - url: "{baseUrl}/api/v1"
+    variables:
+      baseUrl:
+        default: http://localhost:8080
+        description: Server base URL (scheme + host + port).
+
+tags:
+  - name: catalog
+  - name: artifacts
+  - name: admin
+  - name: system
+
+paths:
+  /health:
+    get:
+      tags: [system]
+      summary: Liveness probe
+      operationId: getHealth
+      responses:
+        "200":
+          description: Server is alive.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+
+  /catalog:
+    get:
+      tags: [catalog]
+      summary: List catalog entries
+      operationId: listCatalog
+      description: >
+        Returns catalog entries. All filters are optional; clients may fetch the full
+        catalog and filter locally (e.g. to surface foreign-OS games runnable via a
+        compatibility layer).
+      parameters:
+        - { $ref: "#/components/parameters/OsFilter" }
+        - { $ref: "#/components/parameters/ArchFilter" }
+        - name: q
+          in: query
+          description: Free-text search over title/summary/description.
+          required: false
+          schema: { type: string }
+        - name: category
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Matching catalog entries.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Catalog" }
+
+  /catalog/{id}:
+    get:
+      tags: [catalog]
+      summary: Get a single catalog entry
+      operationId: getCatalogEntry
+      parameters:
+        - { $ref: "#/components/parameters/EntryId" }
+      responses:
+        "200":
+          description: The catalog entry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CatalogEntry" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /artifacts/{id}:
+    get:
+      tags: [artifacts]
+      summary: Download an entry's artifact
+      operationId: getArtifact
+      description: >
+        Streams the artifact bytes. Supports HTTP range requests for resumable downloads.
+        Clients must follow redirects (none are emitted in v1). Verify the body against the
+        entry's artifact.sha256 after download.
+      parameters:
+        - { $ref: "#/components/parameters/EntryId" }
+        - name: Range
+          in: header
+          required: false
+          description: Standard HTTP byte range, e.g. "bytes=1048576-".
+          schema: { type: string }
+      responses:
+        "200":
+          description: Full artifact.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+            Accept-Ranges: { $ref: "#/components/headers/AcceptRanges" }
+            Content-Length: { $ref: "#/components/headers/ContentLength" }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "206":
+          description: Partial content (range request satisfied).
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+            Accept-Ranges: { $ref: "#/components/headers/AcceptRanges" }
+            Content-Range:
+              description: Range served, e.g. "bytes 1048576-84217711/84217712".
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "416":
+          description: Requested range not satisfiable.
+
+  /media/{path}:
+    get:
+      tags: [catalog]
+      summary: Fetch a media asset (cover/screenshot)
+      operationId: getMedia
+      parameters:
+        - name: path
+          in: path
+          required: true
+          description: Server-relative media path from a catalog entry (coverImage/screenshots).
+          schema: { type: string }
+      responses:
+        "200":
+          description: Image bytes (JPEG or PNG).
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/reload:
+    post:
+      tags: [admin]
+      summary: Re-scan the games directory
+      operationId: adminReload
+      security:
+        - adminBearer: []
+      parameters:
+        - name: deep
+          in: query
+          required: false
+          description: >
+            If true, perform a deep scan (verify artifact sha256, confirm launch/setup
+            entrypoints exist inside artifacts, validate schema).
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Reload result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReloadResult" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+components:
+  securitySchemes:
+    adminBearer:
+      type: http
+      scheme: bearer
+      description: Shared secret configured via --admin-token / GDS_ADMIN_TOKEN.
+
+  parameters:
+    EntryId:
+      name: id
+      in: path
+      required: true
+      description: Catalog entry id.
+      schema: { type: string, pattern: "^[a-z0-9][a-z0-9._-]*$" }
+    OsFilter:
+      name: os
+      in: query
+      required: false
+      schema: { type: string, enum: [windows, macos, linux] }
+    ArchFilter:
+      name: arch
+      in: query
+      required: false
+      schema: { type: string, enum: [amd64, arm64, any] }
+
+  headers:
+    ETag:
+      description: Entity tag for caching/validation.
+      schema: { type: string }
+    AcceptRanges:
+      description: Always "bytes".
+      schema: { type: string }
+    ContentLength:
+      description: Size of the response body in bytes.
+      schema: { type: integer }
+
+  responses:
+    NotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing or invalid admin token.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok] }
+        version: { type: string, description: Server build version. }
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        detail: { type: string }
+
+    ReloadResult:
+      type: object
+      required: [entryCount]
+      properties:
+        entryCount: { type: integer, description: Number of catalog entries after reload. }
+        deep: { type: boolean }
+        errors:
+          type: array
+          items: { type: string }
+          description: Per-entry validation errors (empty on success).
+
+    Catalog:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items: { $ref: "#/components/schemas/CatalogEntry" }
+
+    CatalogEntry:
+      type: object
+      description: >
+        Mirrors game.json (see game.schema.json). Media fields are server-relative paths
+        usable against GET /media/{path}.
+      required: [id, title, version, os, arch, artifact, install, launch]
+      properties:
+        id: { type: string, pattern: "^[a-z0-9][a-z0-9._-]*$" }
+        gameKey: { type: string, pattern: "^[a-z0-9][a-z0-9._-]*$" }
+        title: { type: string, minLength: 1 }
+        version: { type: string, minLength: 1 }
+        os: { type: string, enum: [windows, macos, linux] }
+        arch: { type: string, enum: [amd64, arm64, any] }
+        summary: { type: string }
+        description: { type: string }
+        categories:
+          type: array
+          items: { type: string }
+          uniqueItems: true
+        coverImage: { type: string }
+        screenshots:
+          type: array
+          items: { type: string }
+        publishedAt: { type: string, format: date-time }
+        artifact: { $ref: "#/components/schemas/Artifact" }
+        install: { $ref: "#/components/schemas/Install" }
+        launch: { $ref: "#/components/schemas/Program" }
+        setup:
+          allOf: [{ $ref: "#/components/schemas/Program" }]
+          description: Optional one-off post-install program.
+
+    Artifact:
+      type: object
+      required: [kind, file, format, sizeBytes, sha256]
+      properties:
+        kind: { type: string, enum: [package, archive] }
+        file: { type: string, minLength: 1 }
+        format: { type: string, enum: [zip, "tar.gz", "tar.zst"] }
+        sizeBytes: { type: integer, minimum: 0 }
+        sha256: { type: string, pattern: "^[a-f0-9]{64}$" }
+
+    Install:
+      type: object
+      required: [strategy]
+      properties:
+        strategy: { type: string, enum: [extract] }
+        stripTopLevelDir: { type: boolean, default: false }
+        subdir: { type: string }
+        saveData:
+          type: array
+          items: { type: string, minLength: 1 }
+
+    Program:
+      type: object
+      required: [executable]
+      properties:
+        executable: { type: string, minLength: 1 }
+        args:
+          type: array
+          items: { type: string }
+        workingDir: { type: string, default: "." }
+        env:
+          type: object
+          additionalProperties: { type: string }
+        macAppBundle:
+          type: [string, "null"]

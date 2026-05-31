@@ -1,0 +1,124 @@
+import SwiftUI
+import GDKit
+
+struct ContentView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var selection: String?
+
+    var body: some View {
+        NavigationSplitView {
+            sidebar
+                .frame(minWidth: 240)
+        } detail: {
+            if let id = selection, let game = model.displayGames.first(where: { $0.id == id }) {
+                GameDetailView(game: game)
+            } else {
+                ContentUnavailableViewCompat(
+                    title: model.displayGames.isEmpty ? "No games" : "Select a game",
+                    systemImage: "gamecontroller",
+                    message: model.displayGames.isEmpty
+                        ? "Add a server in Settings, or install something."
+                        : "Choose a game from the list.")
+            }
+        }
+        .toolbar { toolbarContent }
+        .task { await model.refreshCatalog() }
+        .sheet(isPresented: $model.showSettings) { SettingsView() }
+        .sheet(isPresented: Binding(get: { model.needsFirstRun },
+                                    set: { if !$0 { model.skippedFirstRun = true } })) {
+            FirstRunView()
+        }
+        .alert("Error", isPresented: Binding(get: { model.errorMessage != nil },
+                                             set: { if !$0 { model.errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(model.errorMessage ?? "") }
+    }
+
+    private var sidebar: some View {
+        List(model.displayGames, selection: $selection) { game in
+            GameRowView(game: game).tag(game.id)
+        }
+        .overlay {
+            if model.displayGames.isEmpty && !model.isRefreshing {
+                Text("Library empty").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        if model.config.servers.count > 1 {
+            ToolbarItem(placement: .navigation) {
+                Picker("Server", selection: $model.selectedServerID) {
+                    ForEach(model.config.servers) { s in Text(s.name).tag(Optional(s.id)) }
+                }
+                .onChange(of: model.selectedServerID) { _, _ in Task { await model.refreshCatalog() } }
+            }
+        }
+        ToolbarItem {
+            Button { Task { await model.refreshCatalog() } } label: {
+                if model.isRefreshing { ProgressView().controlSize(.small) }
+                else { Image(systemName: "arrow.clockwise") }
+            }
+            .help("Refresh catalog")
+            .disabled(model.api == nil)
+        }
+        ToolbarItem {
+            Button { model.showSettings = true } label: { Image(systemName: "gearshape") }
+                .help("Settings")
+        }
+    }
+}
+
+struct GameRowView: View {
+    @EnvironmentObject var model: AppModel
+    let game: DisplayGame
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: game.isInstalled ? "checkmark.circle.fill" : "circle.dashed")
+                .foregroundStyle(game.isInstalled ? .green : .secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(game.title).font(.body)
+                HStack(spacing: 6) {
+                    Text("\(game.os)/\(game.arch)")
+                    Text("v\(game.version)")
+                    if game.hasUpdate { Text("update").foregroundStyle(.orange) }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            statusAccessory
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder private var statusAccessory: some View {
+        switch model.status(of: game.id) {
+        case .downloading(let f): ProgressView(value: f).frame(width: 50)
+        case .queued: Image(systemName: "clock")
+        case .finishing: ProgressView().controlSize(.small)
+        case .running: Image(systemName: "play.circle.fill").foregroundStyle(.blue)
+        case .idle:
+            if model.foreignWarning(for: game) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        }
+    }
+}
+
+/// Minimal stand-in for ContentUnavailableView (available 14+) so we build on macOS 13.
+struct ContentUnavailableViewCompat: View {
+    let title: String
+    let systemImage: String
+    let message: String
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: systemImage).font(.system(size: 40)).foregroundStyle(.secondary)
+            Text(title).font(.title3)
+            Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
