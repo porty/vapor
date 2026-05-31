@@ -38,7 +38,7 @@ struct ContentView: View {
 
     private var sidebar: some View {
         List(model.displayGames, selection: $selection) { game in
-            GameRowView(game: game).tag(game.id)
+            GameRowView(id: game.id).tag(game.id)
         }
         .overlay {
             if model.displayGames.isEmpty && !model.isRefreshing {
@@ -74,28 +74,32 @@ struct ContentView: View {
 
 struct GameRowView: View {
     @EnvironmentObject var model: AppModel
-    let game: DisplayGame
+    let id: String
 
+    // Resolve live each render so the install icon tracks install/uninstall, rather
+    // than freezing on the snapshot the row was first built with.
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: game.isInstalled ? "checkmark.circle.fill" : "circle.dashed")
-                .foregroundStyle(game.isInstalled ? .green : .secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(game.title).font(.body)
-                HStack(spacing: 6) {
-                    Text("\(game.os)/\(game.arch)")
-                    Text("v\(game.version)")
-                    if game.hasUpdate { Text("update").foregroundStyle(.orange) }
+        if let game = model.displayGames.first(where: { $0.id == id }) {
+            HStack(spacing: 8) {
+                Image(systemName: game.isInstalled ? "checkmark.circle.fill" : "circle.dashed")
+                    .foregroundStyle(game.isInstalled ? .green : .secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(game.title).font(.body)
+                    HStack(spacing: 6) {
+                        Text("\(game.os)/\(game.arch)")
+                        Text("v\(game.version)")
+                        if game.hasUpdate { Text("update").foregroundStyle(.orange) }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                statusAccessory(game)
             }
-            Spacer()
-            statusAccessory
+            .padding(.vertical, 2)
         }
-        .padding(.vertical, 2)
     }
 
-    @ViewBuilder private var statusAccessory: some View {
+    @ViewBuilder private func statusAccessory(_ game: DisplayGame) -> some View {
         switch model.status(of: game.id) {
         case .downloading(let p): ProgressView(value: p.fraction).frame(width: 50)
         case .queued: Image(systemName: "clock")
