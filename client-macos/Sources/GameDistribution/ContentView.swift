@@ -95,7 +95,7 @@ struct GameRowView: View {
 
     @ViewBuilder private var statusAccessory: some View {
         switch model.status(of: game.id) {
-        case .downloading(let f): ProgressView(value: f).frame(width: 50)
+        case .downloading(let p): ProgressView(value: p.fraction).frame(width: 50)
         case .queued: Image(systemName: "clock")
         case .finishing: ProgressView().controlSize(.small)
         case .running: Image(systemName: "play.circle.fill").foregroundStyle(.blue)

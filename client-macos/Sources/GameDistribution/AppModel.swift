@@ -2,11 +2,28 @@ import Foundation
 import AppKit
 import GDKit
 
+/// A ~1s sample of an in-flight download, derived by AppModel's timer from the engine's
+/// byte counter. `bytesPerSec` is a smoothed (EMA) rate that decays during stalls.
+struct DownloadProgress: Equatable {
+    var written: Int64 = 0
+    var total: Int64 = 0
+    var bytesPerSec: Double = 0
+    var elapsed: TimeInterval = 0
+
+    var fraction: Double { total > 0 ? min(1, Double(written) / Double(total)) : 0 }
+
+    var rateText: String {
+        guard bytesPerSec > 0 else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: Int64(bytesPerSec), countStyle: .binary) + "/s"
+    }
+    var elapsedText: String { "\(Int(elapsed))s" }
+}
+
 /// Per-game UI status.
 enum GameStatus: Equatable {
     case idle
     case queued
-    case downloading(Double)
+    case downloading(DownloadProgress)
     case finishing
     case running
 }
@@ -47,6 +64,7 @@ final class AppModel: ObservableObject {
     private var installQueue: [CatalogEntry] = []
     private var isInstalling = false
     private var runningProcesses: [String: Process] = [:]
+    private var samplers: [String: Task<Void, Never>] = [:]
 
     init() {
         config = ConfigStore.load()
@@ -168,25 +186,61 @@ final class AppModel: ObservableObject {
         guard !isInstalling, !installQueue.isEmpty, let installer else { return }
         let entry = installQueue.removeFirst()
         isInstalling = true
-        status[entry.id] = .downloading(0)
+        status[entry.id] = .downloading(DownloadProgress())
+
+        // The engine updates this counter as bytes land; a wall-clock timer samples it.
+        let meter = ProgressMeter()
+        let sampler = startSampling(id: entry.id, meter: meter)
+        samplers[entry.id] = sampler
 
         Task {
             do {
-                let record = try await installer.install(entry) { [weak self] frac in
-                    // progress fires off the main actor; hop back to update UI.
-                    Task { @MainActor in
-                        if case .downloading = self?.status[entry.id] {
-                            self?.status[entry.id] = .downloading(frac)
-                        }
-                    }
-                }
+                let record = try await installer.install(entry, meter: meter)
                 self.installs[record.id] = record
             } catch {
                 self.errorMessage = "Install failed for \(entry.title): \(error.localizedDescription)"
             }
+            sampler.cancel()
+            self.samplers[entry.id] = nil
             self.status[entry.id] = .idle
             self.isInstalling = false
             self.processQueue()
+        }
+    }
+
+    /// Fixed ~1s sampler driving the download indicator. Reads the engine's byte counter,
+    /// computes a smoothed rate + elapsed duration, and publishes it. Runs on the main
+    /// actor (the sleep suspends rather than blocks), so it can touch @Published state
+    /// directly. Once all bytes are downloaded it flips to `.finishing` (extract/setup
+    /// phase) and exits; the install Task cancels it on completion/failure.
+    private func startSampling(id: String, meter: ProgressMeter) -> Task<Void, Never> {
+        Task { @MainActor in
+            let start = Date.now
+            var lastTime = start
+            var lastWritten = meter.snapshot().written
+            var rate = 0.0
+
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+
+                let (written, total) = meter.snapshot()
+                if total > 0 && written >= total {
+                    status[id] = .finishing
+                    return
+                }
+                let now = Date.now
+                let dt = now.timeIntervalSince(lastTime)
+                if dt > 0 {
+                    let instant = Double(written - lastWritten) / dt
+                    rate = rate == 0 ? instant : rate * 0.6 + instant * 0.4   // EMA smoothing
+                }
+                lastTime = now
+                lastWritten = written
+                status[id] = .downloading(DownloadProgress(
+                    written: written, total: total,
+                    bytesPerSec: max(0, rate), elapsed: now.timeIntervalSince(start)))
+            }
         }
     }
 

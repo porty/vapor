@@ -27,11 +27,19 @@ do {
     let installer = Installer(api: api, store: store)
 
     log("installing…")
-    var lastPct = -1
-    let record = try await installer.install(entry) { frac in
-        let pct = Int(frac * 100)
-        if pct != lastPct, pct % 25 == 0 { lastPct = pct; log("  download \(pct)%") }
+    let meter = ProgressMeter()
+    let poll = Task {
+        var lastBucket = -1
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(250))
+            let (written, total) = meter.snapshot()
+            guard total > 0 else { continue }
+            let bucket = Int(Double(written) / Double(total) * 4)   // quarter steps
+            if bucket != lastBucket { lastBucket = bucket; log("  download \(bucket * 25)%") }
+        }
     }
+    let record = try await installer.install(entry, meter: meter)
+    poll.cancel()
     log("verified sha256 + extracted to \(record.installPath)")
     if record.setupCompletedAt != nil { log("setup completed") }
 

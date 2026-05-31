@@ -39,7 +39,7 @@ final class InstallResumeTests: XCTestCase {
 
         let entry = try fixture.entry()
         let installer = Installer(api: client(port: port), store: store)
-        let record = try await installer.install(entry) { _ in }
+        let record = try await installer.install(entry)
 
         XCTAssertTrue(server.servedPartial, "server should have answered a Range request with 206")
         XCTAssertEqual(record.id, fixture.id)
@@ -65,7 +65,7 @@ final class InstallResumeTests: XCTestCase {
         // Stale/garbage prefix that must be thrown away, not folded into the hash.
         try Data("stale leftover bytes".utf8).write(to: store.partURL(for: fixture.id))
 
-        let record = try await Installer(api: client(port: port), store: store).install(try fixture.entry()) { _ in }
+        let record = try await Installer(api: client(port: port), store: store).install(try fixture.entry())
 
         XCTAssertFalse(server.servedPartial)
         XCTAssertEqual(record.sha256, fixture.sha256)
@@ -80,7 +80,7 @@ final class InstallResumeTests: XCTestCase {
         defer { server.stop() }
 
         let store = InstallStore(root: tmp.appendingPathComponent("root", isDirectory: true))
-        let record = try await Installer(api: client(port: port), store: store).install(try fixture.entry()) { _ in }
+        let record = try await Installer(api: client(port: port), store: store).install(try fixture.entry())
 
         XCTAssertEqual(record.sha256, fixture.sha256)
         try assertExtracted(at: record.installPath)

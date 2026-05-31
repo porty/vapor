@@ -32,6 +32,30 @@ public func sha256Hex(ofFileAt url: URL) throws -> String {
     return hasher.finalize().map { String(format: "%02x", $0) }.joined()
 }
 
+// MARK: - Progress metering
+
+/// Thread-safe byte counter shared between the download (writer, on a background task)
+/// and a UI sampler (reader, on a timer). The download updates counts cheaply per chunk;
+/// the sampler reads snapshots on a fixed cadence to derive rate/duration, so the display
+/// keeps ticking — and the rate decays toward zero — even while bytes stall.
+public final class ProgressMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _written: Int64 = 0
+    private var _total: Int64 = 0
+
+    public init() {}
+
+    public func set(written: Int64, total: Int64) {
+        lock.lock(); _written = written; _total = total; lock.unlock()
+    }
+
+    /// Latest `(bytesWritten, totalBytes)`. `total` is 0 until the response is known.
+    public func snapshot() -> (written: Int64, total: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        return (_written, _total)
+    }
+}
+
 // MARK: - Installer
 
 public struct Installer: Sendable {
@@ -44,14 +68,14 @@ public struct Installer: Sendable {
     }
 
     /// Full loop: download (resumable) → verify sha256 → extract → fixups → record → run setup once.
-    public func install(_ entry: CatalogEntry, progress: @escaping (Double) -> Void) async throws -> InstallRecord {
+    public func install(_ entry: CatalogEntry, meter: ProgressMeter? = nil) async throws -> InstallRecord {
         try store.ensureLayout()
         let part = store.partURL(for: entry.id)
 
         // The download hashes bytes as they are written, so verification needs no
         // second read-back pass over the completed file.
         let got = try await download(from: api.artifactURL(id: entry.id), to: part,
-                                     expectedSize: entry.artifact.sizeBytes, progress: progress)
+                                     expectedSize: entry.artifact.sizeBytes, meter: meter)
 
         guard got.caseInsensitiveCompare(entry.artifact.sha256) == .orderedSame else {
             try? FileManager.default.removeItem(at: part)
@@ -98,7 +122,7 @@ public struct Installer: Sendable {
     /// `URLSessionDataDelegate`) rather than `URLSession.bytes`' one-byte-at-a-time
     /// iteration, which is the dominant cost on large artifacts.
     private func download(from url: URL, to part: URL, expectedSize: Int64,
-                          progress: @escaping (Double) -> Void) async throws -> String {
+                          meter: ProgressMeter?) async throws -> String {
         let fm = FileManager.default
         var existing: Int64 = 0
         if let n = try? fm.attributesOfItem(atPath: part.path)[.size] as? Int64 { existing = n }
@@ -136,14 +160,15 @@ public struct Installer: Sendable {
 
         let total = expectedSize > 0 ? expectedSize : existing + max(http.expectedContentLength, 0)
         var written = existing
+        meter?.set(written: written, total: total)   // seed (resume offset, if any)
 
         for try await chunk in streamer.chunks {
             hasher.update(data: chunk)
             try handle.write(contentsOf: chunk)
             written += Int64(chunk.count)
-            if total > 0 { progress(min(1.0, Double(written) / Double(total))) }
+            meter?.set(written: written, total: total)
         }
-        progress(1.0)
+        meter?.set(written: max(written, total), total: total)
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
