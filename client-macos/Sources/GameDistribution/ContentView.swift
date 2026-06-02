@@ -39,7 +39,7 @@ struct ContentView: View {
 
     private var sidebar: some View {
         List(model.displayGames, selection: $selection) { game in
-            GameRowView(id: game.id).tag(game.id)
+            GameRowView(id: game.id)
         }
         .overlay {
             if model.displayGames.isEmpty && !model.isRefreshing {
