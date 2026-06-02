@@ -8,7 +8,7 @@ struct GameDetailView: View {
     /// Resolve the live game from the model on every render, so install / uninstall /
     /// status changes are reflected while this view stays selected. A captured snapshot
     /// would go stale — e.g. still offering "Install" after the download finished.
-    private var live: DisplayGame? { model.displayGames.first { $0.id == id } }
+    private var live: DisplayGame? { model.displayGame(id) }
     private var game: DisplayGame { live ?? DisplayGame(id: id, entry: nil, record: nil) }
 
     var body: some View {

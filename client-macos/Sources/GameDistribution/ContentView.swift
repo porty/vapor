@@ -80,7 +80,7 @@ struct GameRowView: View {
     // Resolve live each render so the install icon tracks install/uninstall, rather
     // than freezing on the snapshot the row was first built with.
     var body: some View {
-        if let game = model.displayGames.first(where: { $0.id == id }) {
+        if let game = model.displayGame(id) {
             HStack(spacing: 8) {
                 Image(systemName: game.isInstalled ? "checkmark.circle.fill" : "circle.dashed")
                     .foregroundStyle(game.isInstalled ? .green : .secondary)

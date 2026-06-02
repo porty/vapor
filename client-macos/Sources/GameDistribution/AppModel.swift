@@ -128,6 +128,18 @@ final class AppModel: ObservableObject {
         return byID.values.sorted { $0.title.lowercased() < $1.title.lowercased() }
     }
 
+    /// Single-game lookup that avoids rebuilding + sorting the whole `displayGames` list
+    /// (the per-row / detail views call this every render).
+    func displayGame(_ id: String) -> DisplayGame? {
+        if let e = catalogEntries.first(where: { $0.id == id }), includeInCatalog(e) {
+            return DisplayGame(id: id, entry: e, record: installs[id])
+        }
+        if let rec = installs[id] {
+            return DisplayGame(id: id, entry: nil, record: rec)
+        }
+        return nil
+    }
+
     private func includeInCatalog(_ e: CatalogEntry) -> Bool {
         if e.isNative { return true }
         if config.catalog.nativeOnly { return false }
