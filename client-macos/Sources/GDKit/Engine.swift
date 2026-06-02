@@ -133,7 +133,9 @@ public struct Installer: Sendable {
         let streamer = DownloadStreamer()
         let session = URLSession(configuration: .default, delegate: streamer, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        session.dataTask(with: req).resume()
+        let task = session.dataTask(with: req)
+        streamer.attach(task)
+        task.resume()
 
         let http = try await streamer.response()
         guard (200...299).contains(http.statusCode) else {
@@ -166,6 +168,7 @@ public struct Installer: Sendable {
             hasher.update(data: chunk)
             try handle.write(contentsOf: chunk)
             written += Int64(chunk.count)
+            streamer.consumed(chunk.count)   // release backpressure as bytes hit disk
             meter?.set(written: written, total: total)
         }
         meter?.set(written: max(written, total), total: total)
@@ -233,6 +236,11 @@ public struct Installer: Sendable {
 /// once headers arrive, and `chunks` yields the body as `Data` blocks in order.
 /// Using delegate callbacks (rather than `URLSession.bytes`) lets us consume the body
 /// in network-sized chunks instead of iterating one `UInt8` per `await`.
+///
+/// Backpressure: the stream itself is unbounded (dropping download bytes is not an
+/// option), so instead we track how many received-but-not-yet-written bytes are queued
+/// and `suspend()` the data task past `highWater`, resuming it once the consumer drains
+/// below `lowWater`. This bounds memory on a fast network + slow disk.
 private final class DownloadStreamer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let chunks: AsyncThrowingStream<Data, Error>
     private let chunkContinuation: AsyncThrowingStream<Data, Error>.Continuation
@@ -241,11 +249,31 @@ private final class DownloadStreamer: NSObject, URLSessionDataDelegate, @uncheck
     private var pendingResponse: Result<HTTPURLResponse, Error>?
     private var responseContinuation: CheckedContinuation<HTTPURLResponse, Error>?
 
+    private weak var task: URLSessionDataTask?
+    private var queuedBytes = 0
+    private var suspended = false
+    private let highWater = 8 << 20
+    private let lowWater = 2 << 20
+
     override init() {
         var cont: AsyncThrowingStream<Data, Error>.Continuation!
-        chunks = AsyncThrowingStream { cont = $0 }   // default policy: unbounded, no drops
+        chunks = AsyncThrowingStream { cont = $0 }   // unbounded: never drop body bytes
         chunkContinuation = cont
         super.init()
+    }
+
+    /// The data task whose flow we throttle. Set before `resume()`.
+    func attach(_ task: URLSessionDataTask) { self.task = task }
+
+    /// Called by the consumer after a chunk is written to disk, so a suspended task can
+    /// resume once the backlog has drained.
+    func consumed(_ byteCount: Int) {
+        lock.lock(); defer { lock.unlock() }
+        queuedBytes -= byteCount
+        if suspended && queuedBytes <= lowWater {
+            suspended = false
+            task?.resume()
+        }
     }
 
     /// The HTTP response headers, awaited before the body is read.
@@ -281,6 +309,12 @@ private final class DownloadStreamer: NSObject, URLSessionDataDelegate, @uncheck
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         chunkContinuation.yield(data)
+        lock.lock(); defer { lock.unlock() }
+        queuedBytes += data.count
+        if !suspended && queuedBytes >= highWater {
+            suspended = true
+            dataTask.suspend()
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
