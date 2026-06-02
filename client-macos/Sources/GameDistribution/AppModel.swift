@@ -257,8 +257,11 @@ final class AppModel: ObservableObject {
             var lastWritten = meter.snapshot().written
             var rate = 0.0
 
+            // Immediate sample so the bar reflects bytes/total right away (no blank tick).
+            downloads.byID[id] = DownloadProgress(written: lastWritten, total: meter.snapshot().total)
+
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .milliseconds(500))
                 if Task.isCancelled { return }
 
                 let (written, total) = meter.snapshot()
