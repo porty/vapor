@@ -19,13 +19,23 @@ struct DownloadProgress: Equatable {
     var elapsedText: String { "\(Int(elapsed))s" }
 }
 
-/// Per-game UI status.
+/// Per-game UI status. Deliberately coarse and low-churn — the per-second download
+/// figures live in `DownloadProgressStore`, not here, so a progress tick doesn't
+/// republish AppModel and re-render the whole NavigationSplitView (which trips
+/// AttributeGraph cycle detection).
 enum GameStatus: Equatable {
     case idle
     case queued
-    case downloading(DownloadProgress)
+    case downloading
     case finishing
     case running
+}
+
+/// High-frequency download samples, kept on their own ObservableObject so that the
+/// ~1s updates re-render only the small progress view that observes this store, not
+/// the rows / detail / toolbar that observe AppModel.
+@MainActor final class DownloadProgressStore: ObservableObject {
+    @Published var byID: [String: DownloadProgress] = [:]
 }
 
 /// A row in the library: catalog entry, installed record, or both.
@@ -60,6 +70,11 @@ final class AppModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var showSettings = false
     @Published var skippedFirstRun = false
+    /// Cached so the per-render `foreignWarning` check never shells out to `which`.
+    @Published private(set) var compatRunnable = false
+
+    /// Separate object for high-frequency progress; not @Published on AppModel.
+    let downloads = DownloadProgressStore()
 
     private var installQueue: [CatalogEntry] = []
     private var isInstalling = false
@@ -70,7 +85,12 @@ final class AppModel: ObservableObject {
         config = ConfigStore.load()
         selectedServerID = config.servers.first?.id
         reloadInstalls()
+        refreshCompatRunnable()
     }
+
+    /// Recompute whether foreign-OS games are runnable (compat tool resolvable). Called
+    /// when config changes, never during rendering.
+    func refreshCompatRunnable() { compatRunnable = launcher.canRunForeign() }
 
     // MARK: derived
 
@@ -117,8 +137,9 @@ final class AppModel: ObservableObject {
     func status(of id: String) -> GameStatus { status[id] ?? .idle }
 
     /// Foreign-OS game with no usable compatibility layer → show "needs Wine/Whiskey".
+    /// Uses the cached `compatRunnable` so this never spawns a subprocess during render.
     func foreignWarning(for game: DisplayGame) -> Bool {
-        !game.isNative && !launcher.canRunForeign()
+        !game.isNative && !compatRunnable
     }
 
     func mediaURL(for entry: CatalogEntry) -> URL? {
@@ -132,6 +153,7 @@ final class AppModel: ObservableObject {
         do { try ConfigStore.save(config) }
         catch { errorMessage = "Failed to save config: \(error.localizedDescription)" }
         if selectedServerID == nil { selectedServerID = config.servers.first?.id }
+        refreshCompatRunnable()
     }
 
     func addServer(name: String, url: String) {
@@ -186,7 +208,8 @@ final class AppModel: ObservableObject {
         guard !isInstalling, !installQueue.isEmpty, let installer else { return }
         let entry = installQueue.removeFirst()
         isInstalling = true
-        status[entry.id] = .downloading(DownloadProgress())
+        status[entry.id] = .downloading
+        downloads.byID[entry.id] = DownloadProgress()
 
         // The engine updates this counter as bytes land; a wall-clock timer samples it.
         let meter = ProgressMeter()
@@ -202,6 +225,7 @@ final class AppModel: ObservableObject {
             }
             sampler.cancel()
             self.samplers[entry.id] = nil
+            self.downloads.byID[entry.id] = nil
             self.status[entry.id] = .idle
             self.isInstalling = false
             self.processQueue()
@@ -209,10 +233,11 @@ final class AppModel: ObservableObject {
     }
 
     /// Fixed ~1s sampler driving the download indicator. Reads the engine's byte counter,
-    /// computes a smoothed rate + elapsed duration, and publishes it. Runs on the main
-    /// actor (the sleep suspends rather than blocks), so it can touch @Published state
-    /// directly. Once all bytes are downloaded it flips to `.finishing` (extract/setup
-    /// phase) and exits; the install Task cancels it on completion/failure.
+    /// computes a smoothed rate + elapsed duration, and writes it to the `downloads` store
+    /// (NOT to `status`), so a tick re-renders only the leaf progress view, not the whole
+    /// split view. Runs on the main actor (the sleep suspends rather than blocks). Once all
+    /// bytes are downloaded it flips the coarse status to `.finishing` and exits; the
+    /// install Task cancels it on completion/failure.
     private func startSampling(id: String, meter: ProgressMeter) -> Task<Void, Never> {
         Task { @MainActor in
             let start = Date.now
@@ -226,6 +251,7 @@ final class AppModel: ObservableObject {
 
                 let (written, total) = meter.snapshot()
                 if total > 0 && written >= total {
+                    downloads.byID[id] = nil
                     status[id] = .finishing
                     return
                 }
@@ -237,9 +263,9 @@ final class AppModel: ObservableObject {
                 }
                 lastTime = now
                 lastWritten = written
-                status[id] = .downloading(DownloadProgress(
+                downloads.byID[id] = DownloadProgress(
                     written: written, total: total,
-                    bytesPerSec: max(0, rate), elapsed: now.timeIntervalSince(start)))
+                    bytesPerSec: max(0, rate), elapsed: now.timeIntervalSince(start))
             }
         }
     }
@@ -247,6 +273,7 @@ final class AppModel: ObservableObject {
     func uninstall(_ id: String) {
         do { try store.remove(id) } catch { errorMessage = error.localizedDescription }
         installs[id] = nil
+        downloads.byID[id] = nil
         status[id] = .idle
     }
 

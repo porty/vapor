@@ -11,9 +11,10 @@ struct ContentView: View {
                 .frame(minWidth: 240)
         } detail: {
             if let id = selection {
-                // .id ties the detail's identity to the selection so the split view
-                // actually swaps content when a different row is picked.
-                GameDetailView(id: id).id(id)
+                // Driven by id (resolved live inside the view), so selecting a different
+                // row re-renders it. No .id() here: tying the detail column's identity to
+                // the split view's own selection state triggers AttributeGraph cycles.
+                GameDetailView(id: id)
             } else {
                 ContentUnavailableViewCompat(
                     title: model.displayGames.isEmpty ? "No games" : "Select a game",
@@ -101,7 +102,7 @@ struct GameRowView: View {
 
     @ViewBuilder private func statusAccessory(_ game: DisplayGame) -> some View {
         switch model.status(of: game.id) {
-        case .downloading(let p): ProgressView(value: p.fraction).frame(width: 50)
+        case .downloading: DownloadProgressView(id: game.id, detailed: false)
         case .queued: Image(systemName: "clock")
         case .finishing: ProgressView().controlSize(.small)
         case .running: Image(systemName: "play.circle.fill").foregroundStyle(.blue)
@@ -109,6 +110,26 @@ struct GameRowView: View {
             if model.foreignWarning(for: game) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
+        }
+    }
+}
+
+/// Leaf view for live download figures. Observes only `DownloadProgressStore`, so the
+/// ~1s updates re-render just this view — not the rows / detail / toolbar — which avoids
+/// the per-tick whole-tree re-render that provoked AttributeGraph cycles.
+struct DownloadProgressView: View {
+    @EnvironmentObject var downloads: DownloadProgressStore
+    let id: String
+    var detailed: Bool
+
+    var body: some View {
+        let p = downloads.byID[id] ?? DownloadProgress()
+        if detailed {
+            ProgressView(value: p.fraction).frame(width: 160)
+            Text("\(Int(p.fraction * 100))% · \(p.rateText) · \(p.elapsedText)")
+                .monospacedDigit().foregroundStyle(.secondary)
+        } else {
+            ProgressView(value: p.fraction).frame(width: 50)
         }
     }
 }

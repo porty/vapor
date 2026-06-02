@@ -82,10 +82,8 @@ struct GameDetailView: View {
     @ViewBuilder private var actionBar: some View {
         HStack(spacing: 12) {
             switch model.status(of: game.id) {
-            case .downloading(let p):
-                ProgressView(value: p.fraction).frame(width: 160)
-                Text("\(Int(p.fraction * 100))% · \(p.rateText) · \(p.elapsedText)")
-                    .monospacedDigit().foregroundStyle(.secondary)
+            case .downloading:
+                DownloadProgressView(id: game.id, detailed: true)
             case .queued:
                 Label("Queued", systemImage: "clock").foregroundStyle(.secondary)
             case .finishing:

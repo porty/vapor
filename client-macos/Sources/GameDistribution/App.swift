@@ -10,6 +10,7 @@ struct GameDistributionApp: App {
         WindowGroup("Games") {
             ContentView()
                 .environmentObject(model)
+                .environmentObject(model.downloads)
                 .frame(minWidth: 720, minHeight: 460)
         }
         .windowToolbarStyle(.unified)
