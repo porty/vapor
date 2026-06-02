@@ -89,8 +89,15 @@ final class AppModel: ObservableObject {
     }
 
     /// Recompute whether foreign-OS games are runnable (compat tool resolvable). Called
-    /// when config changes, never during rendering.
-    func refreshCompatRunnable() { compatRunnable = launcher.canRunForeign() }
+    /// when config changes, never during rendering. The probe shells out to `which`, so
+    /// run it off the main thread and publish the result back.
+    func refreshCompatRunnable() {
+        let launcher = self.launcher   // capture the Sendable struct, not self
+        Task.detached {
+            let runnable = launcher.canRunForeign()
+            await MainActor.run { self.compatRunnable = runnable }
+        }
+    }
 
     // MARK: derived
 
